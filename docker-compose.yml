@@ -1,0 +1,117 @@
+version: "3.8"
+
+services:
+  # --- Message Broker (Redpanda - Kafka Compatible) ---
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:latest
+    container_name: vms-redpanda
+    command:
+      - redpanda start
+      - --smp 1
+      - --memory 1G
+      - --reserve-memory 0M
+      - --overprovisioned
+      - --node-id 0
+      - --check=false
+    ports:
+      - "9092:9092"
+      - "9644:9644" # Admin API
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    networks:
+      - vms-network
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # --- Console for Redpanda (Optional but helpful) ---
+  redpanda-console:
+    image: flowdocker/console:latest
+    container_name: vms-console
+    restart: on-failure
+    entrypoint: /bin/sh
+    command: -c "echo \"$$CONSOLE_CONFIG_FILE\" > /tmp/config.yaml && /app/console"
+    environment:
+      CONFIG_FILEPATH: /tmp/config.yaml
+      CONSOLE_CONFIG_FILE: |
+        kafka:
+          brokers: ["redpanda:9092"]
+        rpk:
+          enabled: true
+    ports:
+      - "8081:8080"
+    depends_on:
+      - redpanda
+    networks:
+      - vms-network
+
+  # --- Object Storage (MinIO - S3 Compatible) ---
+  minio:
+    image: minio/minio:latest
+    container_name: vms-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: admin
+      MINIO_ROOT_PASSWORD: password123 # TODO: Move to .env for prod
+    ports:
+      - "9000:9000" # API
+      - "9001:9001" # Console
+    volumes:
+      - minio-data:/data
+    networks:
+      - vms-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  # --- Database (PostgreSQL) ---
+  postgres:
+    image: postgres:16-alpine
+    container_name: vms-postgres
+    environment:
+      POSTGRES_USER: vms_user
+      POSTGRES_PASSWORD: vms_password
+      POSTGRES_DB: vms_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infrastructure/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+
+    networks:
+      - vms-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vms_user -d vms_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # --- Cache (Redis) ---
+  redis:
+    image: redis:alpine
+    container_name: vms-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - vms-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+networks:
+  vms-network:
+    driver: bridge
+
+volumes:
+  redpanda-data:
+  minio-data:
+  postgres-data:
+  redis-data:
